@@ -240,8 +240,8 @@ def test_rbac_approval_and_publishing_enforcement(client, auth_tokens, seeded_in
     assert pub_resp.json()["status"] == "PUBLISHED"
 
 
-def test_tenant_isolation_boundary(client, auth_tokens, seeded_incident):
-    """Verify cross-tenant requests cannot access postmortem data."""
+def test_tenant_isolation_boundary(client, auth_tokens, other_tenant_token, seeded_incident):
+    """Verify cross-tenant requests cannot access postmortem data and header spoofing is rejected."""
     eng_headers = {
         "Authorization": f"Bearer {auth_tokens['engineer_token']}",
         "X-Tenant-ID": auth_tokens["tenant_id"],
@@ -249,11 +249,17 @@ def test_tenant_isolation_boundary(client, auth_tokens, seeded_incident):
     create_resp = client.post(f"/api/v1/incidents/{seeded_incident}/postmortem", headers=eng_headers)
     pm_id = create_resp.json()["id"]
 
-    # Another tenant tries to access
-    foreign_tenant_id = str(uuid4())
-    foreign_headers = {
+    # Spoofed X-Tenant-ID header with Tenant A token is rejected at auth boundary (403)
+    spoof_headers = {
         "Authorization": f"Bearer {auth_tokens['owner_token']}",
-        "X-Tenant-ID": foreign_tenant_id,
+        "X-Tenant-ID": str(uuid4()),
+    }
+    spoof_get = client.get(f"/api/v1/postmortems/{pm_id}", headers=spoof_headers)
+    assert spoof_get.status_code == 403
+
+    # Legitimate Tenant B token cannot access Tenant A's postmortem (404)
+    foreign_headers = {
+        "Authorization": f"Bearer {other_tenant_token}",
     }
     foreign_get = client.get(f"/api/v1/postmortems/{pm_id}", headers=foreign_headers)
     assert foreign_get.status_code == 404

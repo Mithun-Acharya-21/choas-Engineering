@@ -1,7 +1,7 @@
 """Domain models and schemas for Kubernetes Sandboxes."""
 
 import enum
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
@@ -80,8 +80,8 @@ class SandboxRecord(BaseModel):
     is_isolated: bool = False  # Set to true when default-deny NetworkPolicy is applied
     error_summary: Optional[str] = None
     expires_at: datetime
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class SandboxStatusResponse(BaseModel):
@@ -118,4 +118,4 @@ class AuditLogRecord(BaseModel):
     resource_id: UUID
     client_ip: Optional[str] = None
     details: Dict[str, Any] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

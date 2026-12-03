@@ -1,0 +1,86 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: chaosengine-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-chaosengine}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-chaosengine}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - chaosengine-network
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: chaosengine-backend
+    restart: unless-stopped
+    environment:
+      - APP_ENV=development
+      - PERSISTENCE_BACKEND=postgres
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/chaosengine
+      - DATABASE_POOL_SIZE=10
+      - DATABASE_MAX_OVERFLOW=20
+      - DATABASE_POOL_TIMEOUT=30
+      - TOXIPROXY_BASE_URL=http://toxiproxy:8474
+      - TOXIPROXY_CONNECT_TIMEOUT_SECONDS=2.0
+      - TOXIPROXY_READ_TIMEOUT_SECONDS=5.0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - chaosengine-network
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    container_name: chaosengine-toxiproxy
+    restart: unless-stopped
+    command: ["-host=0.0.0.0"]
+    ports:
+      - "127.0.0.1:8474:8474"
+      - "127.0.0.1:20000-20020:20000-20020"
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - chaosengine-network
+
+  sample-target:
+    build:
+      context: ./services/sample-target
+      dockerfile: Dockerfile
+    container_name: chaosengine-sample-target
+    restart: unless-stopped
+    expose:
+      - "8081"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - chaosengine-network
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  chaosengine-network:
+    driver: bridge

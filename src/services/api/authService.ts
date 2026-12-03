@@ -15,11 +15,16 @@ export interface RegisterResponse {
   tenant_id: string;
   tenant_slug: string;
   role: string;
+  access_token?: string;
+  refresh_token?: string;
+  token_type?: string;
+  expires_in?: number;
   created_at: string;
 }
 
 export interface LoginResponse {
   access_token: string;
+  refresh_token?: string;
   token_type: string;
   expires_in: number;
   user: {
@@ -45,8 +50,22 @@ export const authService = {
     return apiClient.post<LoginResponse>('/auth/login', { username, password });
   },
 
-  async refreshToken(): Promise<{ access_token: string; token_type: string; expires_in: number }> {
-    return apiClient.post('/auth/refresh');
+  async refreshToken(
+    refreshToken?: string
+  ): Promise<{ access_token: string; refresh_token?: string; token_type: string; expires_in: number }> {
+    return apiClient.post('/auth/refresh', refreshToken ? { refresh_token: refreshToken } : {});
+  },
+
+  async getMe(): Promise<{
+    id: string;
+    email: string;
+    full_name: string;
+    active_tenant_id: string;
+    tenant_slug: string;
+    role: string;
+    is_active: boolean;
+  }> {
+    return apiClient.get('/auth/me');
   },
 
   async listTenants(): Promise<{ items: Tenant[] }> {

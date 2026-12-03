@@ -1,13 +1,12 @@
-"""FastAPI REST endpoints for microservice topology editor, versioning, and sandbox deployment."""
+"""FastAPI REST endpoints for microservice topology management, validation, versioning, and deployment."""
 
 from typing import List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel
 
 from backend.app.domains.auth.dependencies import (
     AuthContext,
-    require_roles,
     require_sandbox_operator,
     require_sandbox_viewer,
 )
@@ -23,6 +22,14 @@ from backend.app.domains.topology.models import (
     TopologyVersionRecord,
 )
 from backend.app.domains.topology.service import TopologyService
+from backend.app.repositories.audit_repository import IAuditLogRepository
+from backend.app.repositories.providers import (
+    get_audit_repository,
+    get_sandbox_repository,
+    get_topology_repository,
+)
+from backend.app.repositories.sandbox_repository import ISandboxRepository
+from backend.app.repositories.topology_repository import ITopologyRepository
 
 router = APIRouter(prefix="/topologies", tags=["Microservice Topologies"])
 _topology_service = TopologyService()
@@ -35,6 +42,20 @@ def get_topology_service() -> TopologyService:
 def set_topology_service(svc: TopologyService) -> None:
     global _topology_service
     _topology_service = svc
+
+
+def get_topology_service_dep(
+    repo: ITopologyRepository = Depends(get_topology_repository),
+    audit_repo: IAuditLogRepository = Depends(get_audit_repository),
+    sandbox_repo: ISandboxRepository = Depends(get_sandbox_repository),
+) -> TopologyService:
+    """Request-scoped TopologyService backed by PostgreSQL or explicit in-memory repository."""
+    return TopologyService(
+        k8s_client=_topology_service.k8s,
+        repository=repo,
+        audit_repository=audit_repo,
+        sandbox_repository=sandbox_repo,
+    )
 
 
 class ValidatePayload(BaseModel):
@@ -55,9 +76,9 @@ class RevertPayload(BaseModel):
 async def create_topology(
     request: TopologyCreateRequest,
     auth: AuthContext = Depends(require_sandbox_operator),
+    svc: TopologyService = Depends(get_topology_service_dep),
 ):
-    svc = get_topology_service()
-    return svc.create_topology(
+    return await svc.create_topology_async(
         request=request,
         tenant_id=auth.tenant_id,
         user_id=auth.user_id,
@@ -72,9 +93,9 @@ async def create_topology(
 async def list_topologies(
     project_id: Optional[UUID] = Query(None, description="Filter by project ID"),
     auth: AuthContext = Depends(require_sandbox_viewer),
+    svc: TopologyService = Depends(get_topology_service_dep),
 ):
-    svc = get_topology_service()
-    return svc.list_topologies(tenant_id=auth.tenant_id, project_id=project_id)
+    return await svc.list_topologies_async(tenant_id=auth.tenant_id, project_id=project_id)
 
 
 @router.get(
@@ -85,9 +106,9 @@ async def list_topologies(
 async def get_topology(
     topology_id: UUID,
     auth: AuthContext = Depends(require_sandbox_viewer),
+    svc: TopologyService = Depends(get_topology_service_dep),
 ):
-    svc = get_topology_service()
-    return svc.get_topology(topology_id=topology_id, tenant_id=auth.tenant_id)
+    return await svc.get_topology_async(topology_id=topology_id, tenant_id=auth.tenant_id)
 
 
 @router.put(
@@ -99,9 +120,9 @@ async def update_topology(
     topology_id: UUID,
     request: TopologyUpdateRequest,
     auth: AuthContext = Depends(require_sandbox_operator),
+    svc: TopologyService = Depends(get_topology_service_dep),
 ):
-    svc = get_topology_service()
-    return svc.update_topology(
+    return await svc.update_topology_async(
         topology_id=topology_id,
         request=request,
         tenant_id=auth.tenant_id,
@@ -117,8 +138,8 @@ async def update_topology(
 async def validate_topology_graph(
     payload: ValidatePayload,
     auth: AuthContext = Depends(require_sandbox_viewer),
+    svc: TopologyService = Depends(get_topology_service_dep),
 ):
-    svc = get_topology_service()
     return svc.validate_topology(nodes=payload.nodes, edges=payload.edges)
 
 
@@ -130,9 +151,9 @@ async def validate_topology_graph(
 async def get_topology_versions(
     topology_id: UUID,
     auth: AuthContext = Depends(require_sandbox_viewer),
+    svc: TopologyService = Depends(get_topology_service_dep),
 ):
-    svc = get_topology_service()
-    return svc.list_versions(topology_id=topology_id, tenant_id=auth.tenant_id)
+    return await svc.list_versions_async(topology_id=topology_id, tenant_id=auth.tenant_id)
 
 
 @router.post(
@@ -144,9 +165,9 @@ async def revert_topology_version(
     topology_id: UUID,
     payload: RevertPayload,
     auth: AuthContext = Depends(require_sandbox_operator),
+    svc: TopologyService = Depends(get_topology_service_dep),
 ):
-    svc = get_topology_service()
-    return svc.revert_to_version(
+    return await svc.revert_to_version_async(
         topology_id=topology_id,
         target_version=payload.target_version,
         tenant_id=auth.tenant_id,
@@ -163,8 +184,8 @@ async def deploy_topology(
     topology_id: UUID,
     payload: TopologyDeployRequest,
     auth: AuthContext = Depends(require_sandbox_operator),
+    svc: TopologyService = Depends(get_topology_service_dep),
 ):
-    svc = get_topology_service()
     return await svc.deploy_topology_to_sandbox(
         sandbox_id=payload.sandbox_id,
         topology_id=topology_id,

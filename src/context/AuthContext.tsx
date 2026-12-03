@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/api/apiClient';
 import { authService, RegisterPayload } from '../services/api/authService';
 import { projectService } from '../services/api/projectService';
@@ -28,6 +28,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | null>(null);
 
 const SESSION_KEY = 'chaos_session_token';
+const REFRESH_KEY = 'chaos_refresh_token';
 const USER_EMAIL_KEY = 'chaos_user_email';
 const ACTIVE_TENANT_KEY = 'chaos_active_tenant_id';
 const ACTIVE_PROJECT_KEY = 'chaos_active_project_id';
@@ -41,16 +42,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [activeTenant, setActiveTenant] = useState<Tenant | null>(null);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
 
+  const tokenRef = useRef<string | null>(null);
+  const activeTenantIdRef = useRef<string | null>(null);
+
   const isMockMode = import.meta.env.VITE_USE_MOCK_DATA !== 'false';
 
-  // Wire ApiClient token & tenant providers
-  useEffect(() => {
-    apiClient.setTokenProvider(() => token);
-  }, [token]);
+  const applyTokenSync = useCallback((nextToken: string | null) => {
+    tokenRef.current = nextToken;
+    setToken(nextToken);
+  }, []);
 
+  const applyActiveTenantSync = useCallback((nextTenant: Tenant | null) => {
+    activeTenantIdRef.current = nextTenant?.id || null;
+    setActiveTenant(nextTenant);
+  }, []);
+
+  // Wire ApiClient token & tenant providers synchronously via refs
   useEffect(() => {
-    apiClient.setTenantProvider(() => activeTenant?.id || null);
-  }, [activeTenant]);
+    apiClient.setTokenProvider(() => tokenRef.current);
+    apiClient.setTenantProvider(() => activeTenantIdRef.current);
+  }, []);
 
   const loadProjectsForTenant = useCallback(async (tenantId: string) => {
     try {
@@ -88,7 +99,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const savedTenantId = sessionStorage.getItem(ACTIVE_TENANT_KEY) || mockUser.active_tenant_id;
           const tenant = tenantList.find((t) => t.id === savedTenantId) || tenantList[0];
-          setActiveTenant(tenant);
+          applyActiveTenantSync(tenant);
 
           const projectList = await mockAuthService.listProjects(tenant.id);
           setProjects(projectList.items);
@@ -108,25 +119,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             createdAt: '2026-11-01T00:00:00Z',
             updatedAt: '2026-11-01T00:00:00Z',
           });
-          setToken(savedToken);
+          applyTokenSync(savedToken);
         } else {
-          // Live mode: call refresh token endpoint
-          const res = await authService.refreshToken();
-          setToken(res.access_token);
-          sessionStorage.setItem(SESSION_KEY, res.access_token);
+          // Live mode: refresh using saved refresh token, or validate saved access token
+          const savedRefresh = sessionStorage.getItem(REFRESH_KEY);
+          let activeAccessToken = savedToken;
+          if (savedRefresh) {
+            const res = await authService.refreshToken(savedRefresh);
+            activeAccessToken = res.access_token;
+            sessionStorage.setItem(SESSION_KEY, res.access_token);
+            if (res.refresh_token) {
+              sessionStorage.setItem(REFRESH_KEY, res.refresh_token);
+            }
+          }
+          applyTokenSync(activeAccessToken);
 
+          const me = await authService.getMe();
           const tenantRes = await authService.listTenants();
           setTenants(tenantRes.items);
+          let currentTenant: Tenant | null = null;
           if (tenantRes.items.length > 0) {
-            const savedTenantId = sessionStorage.getItem(ACTIVE_TENANT_KEY);
-            const tenant = tenantRes.items.find((t) => t.id === savedTenantId) || tenantRes.items[0];
-            setActiveTenant(tenant);
-            await loadProjectsForTenant(tenant.id);
+            const savedTenantId = sessionStorage.getItem(ACTIVE_TENANT_KEY) || me.active_tenant_id;
+            currentTenant = tenantRes.items.find((t) => t.id === savedTenantId) || tenantRes.items[0];
+            applyActiveTenantSync(currentTenant);
+            const projs = await loadProjectsForTenant(currentTenant.id);
+            const savedProjectId = sessionStorage.getItem(ACTIVE_PROJECT_KEY);
+            setActiveProject(projs.find((p) => p.id === savedProjectId) || projs[0] || null);
           }
+          setUser({
+            id: me.id,
+            email: me.email,
+            fullName: me.full_name,
+            isActive: me.is_active,
+            isSuperuser: false,
+            activeTenantId: currentTenant?.id || me.active_tenant_id,
+            role: (me.role as TenantRole) || 'TenantOwner',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
         }
       } catch {
         sessionStorage.removeItem(SESSION_KEY);
-        setToken(null);
+        sessionStorage.removeItem(REFRESH_KEY);
+        applyTokenSync(null);
+        applyActiveTenantSync(null);
         setUser(null);
       } finally {
         setIsLoading(false);
@@ -134,20 +170,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     restoreSession();
-  }, [isMockMode, loadProjectsForTenant]);
+  }, [isMockMode, loadProjectsForTenant, applyTokenSync, applyActiveTenantSync]);
 
   const logout = useCallback(() => {
     sessionStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(REFRESH_KEY);
     sessionStorage.removeItem(USER_EMAIL_KEY);
     sessionStorage.removeItem(ACTIVE_TENANT_KEY);
     sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
-    setToken(null);
+    applyTokenSync(null);
     setUser(null);
-    setActiveTenant(null);
+    applyActiveTenantSync(null);
     setActiveProject(null);
     setTenants([]);
     setProjects([]);
-  }, []);
+  }, [applyTokenSync, applyActiveTenantSync]);
 
   // Configure 401 callback on ApiClient
   useEffect(() => {
@@ -160,6 +197,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         let authRes: {
           access_token: string;
+          refresh_token?: string;
           user: { id: string; email: string; full_name: string; active_tenant_id: string; role: string };
         };
 
@@ -169,11 +207,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           authRes = await authService.login(username, password);
         }
 
-        setToken(authRes.access_token);
+        applyTokenSync(authRes.access_token);
         sessionStorage.setItem(SESSION_KEY, authRes.access_token);
+        if (authRes.refresh_token) {
+          sessionStorage.setItem(REFRESH_KEY, authRes.refresh_token);
+        }
         sessionStorage.setItem(USER_EMAIL_KEY, authRes.user.email);
 
-        // Fetch tenants
+        // Fetch tenants with tokenRef already populated synchronously
         const tenantList = isMockMode
           ? (await mockAuthService.listTenants()).items
           : (await authService.listTenants()).items;
@@ -181,7 +222,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const currentTenant =
           tenantList.find((t) => t.id === authRes.user.active_tenant_id) || tenantList[0] || null;
-        setActiveTenant(currentTenant);
+        applyActiveTenantSync(currentTenant);
         if (currentTenant) {
           sessionStorage.setItem(ACTIVE_TENANT_KEY, currentTenant.id);
           const projectList = await loadProjectsForTenant(currentTenant.id);
@@ -206,7 +247,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsLoading(false);
       }
     },
-    [isMockMode, loadProjectsForTenant]
+    [isMockMode, loadProjectsForTenant, applyTokenSync, applyActiveTenantSync]
   );
 
   const register = useCallback(
@@ -215,16 +256,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         if (isMockMode) {
           await mockAuthService.register(payload);
-        } else {
-          await authService.register(payload);
+          await login(payload.email, payload.password);
+          return;
         }
-        // Auto-login after successful registration
-        await login(payload.email, payload.password);
+
+        const regRes = await authService.register(payload);
+        if (!regRes.access_token) {
+          await login(payload.email, payload.password);
+          return;
+        }
+
+        applyTokenSync(regRes.access_token);
+        sessionStorage.setItem(SESSION_KEY, regRes.access_token);
+        if (regRes.refresh_token) {
+          sessionStorage.setItem(REFRESH_KEY, regRes.refresh_token);
+        }
+        sessionStorage.setItem(USER_EMAIL_KEY, regRes.email);
+
+        const tenantList = (await authService.listTenants()).items;
+        setTenants(tenantList);
+        const currentTenant =
+          tenantList.find((t) => t.id === regRes.tenant_id) || tenantList[0] || null;
+        applyActiveTenantSync(currentTenant);
+        if (currentTenant) {
+          sessionStorage.setItem(ACTIVE_TENANT_KEY, currentTenant.id);
+          const projectList = await loadProjectsForTenant(currentTenant.id);
+          if (projectList.length > 0) {
+            setActiveProject(projectList[0]);
+            sessionStorage.setItem(ACTIVE_PROJECT_KEY, projectList[0].id);
+          }
+        }
+
+        setUser({
+          id: regRes.user_id,
+          email: regRes.email,
+          fullName: regRes.full_name,
+          isActive: true,
+          isSuperuser: false,
+          activeTenantId: currentTenant?.id || regRes.tenant_id,
+          role: (regRes.role as TenantRole) || 'TenantOwner',
+          createdAt: regRes.created_at,
+          updatedAt: regRes.created_at,
+        });
       } finally {
         setIsLoading(false);
       }
     },
-    [isMockMode, login]
+    [isMockMode, login, loadProjectsForTenant, applyTokenSync, applyActiveTenantSync]
   );
 
   const selectTenant = useCallback(
@@ -232,7 +310,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const selected = tenants.find((t) => t.id === tenantId);
       if (!selected) return;
 
-      setActiveTenant(selected);
+      applyActiveTenantSync(selected);
       sessionStorage.setItem(ACTIVE_TENANT_KEY, selected.id);
 
       // Reload projects for newly selected tenant
@@ -260,7 +338,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : await authService.createTenant(payload);
 
       setTenants((prev) => [...prev, newTenant]);
-      setActiveTenant(newTenant);
+      applyActiveTenantSync(newTenant);
       sessionStorage.setItem(ACTIVE_TENANT_KEY, newTenant.id);
 
       const projs = await loadProjectsForTenant(newTenant.id);
@@ -277,7 +355,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       return newTenant;
     },
-    [isMockMode, loadProjectsForTenant, user]
+    [isMockMode, loadProjectsForTenant, user, applyActiveTenantSync]
   );
 
   const selectProject = useCallback(

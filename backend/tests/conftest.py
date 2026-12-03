@@ -6,9 +6,24 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.core.config import settings
 from backend.app.api.v1.sandboxes import set_sandbox_service
 from backend.app.core.security import create_access_token
+
+# Configure test environment defaults
+settings.APP_ENV = "testing"
+settings.PERSISTENCE_BACKEND = "in_memory"
 from backend.app.domains.sandbox.k8s_client import K8sClientWrapper
+from backend.app.repositories.providers import (
+    _IN_MEMORY_EXPERIMENTS_DB,
+    _IN_MEMORY_EXPERIMENT_IDEMPOTENCY_STORE,
+    _IN_MEMORY_EXPERIMENT_RUNS_DB,
+    _IN_MEMORY_IDEMPOTENCY_STORE,
+    _IN_MEMORY_PROJECTS_DB,
+    _IN_MEMORY_PROXY_DB,
+    _IN_MEMORY_PROXY_IDEMPOTENCY_STORE,
+    _IN_MEMORY_TENANT_REPO,
+)
 from backend.app.domains.sandbox.service import (
     _AUDIT_LOGS,
     _IDEMPOTENCY_CACHE,
@@ -94,12 +109,36 @@ def clean_database(mock_k8s):
     """Resets in-memory sandbox and cache state between test runs."""
     _SANDBOX_DB.clear()
     _IDEMPOTENCY_CACHE.clear()
+    _IN_MEMORY_IDEMPOTENCY_STORE.clear()
+    _IN_MEMORY_PROXY_DB.clear()
+    _IN_MEMORY_PROXY_IDEMPOTENCY_STORE.clear()
+    _IN_MEMORY_EXPERIMENTS_DB.clear()
+    _IN_MEMORY_EXPERIMENT_RUNS_DB.clear()
+    _IN_MEMORY_EXPERIMENT_IDEMPOTENCY_STORE.clear()
+    _IN_MEMORY_PROJECTS_DB.clear()
+    _IN_MEMORY_TENANT_REPO._tenants.clear()
+    _IN_MEMORY_TENANT_REPO._slug_index.clear()
+    _IN_MEMORY_TENANT_REPO._users.clear()
+    _IN_MEMORY_TENANT_REPO._email_index.clear()
+    _IN_MEMORY_TENANT_REPO._memberships.clear()
     _AUDIT_LOGS.clear()
     svc = SandboxService(k8s_client=mock_k8s)
     set_sandbox_service(svc)
     yield
     _SANDBOX_DB.clear()
     _IDEMPOTENCY_CACHE.clear()
+    _IN_MEMORY_IDEMPOTENCY_STORE.clear()
+    _IN_MEMORY_PROXY_DB.clear()
+    _IN_MEMORY_PROXY_IDEMPOTENCY_STORE.clear()
+    _IN_MEMORY_EXPERIMENTS_DB.clear()
+    _IN_MEMORY_EXPERIMENT_RUNS_DB.clear()
+    _IN_MEMORY_EXPERIMENT_IDEMPOTENCY_STORE.clear()
+    _IN_MEMORY_PROJECTS_DB.clear()
+    _IN_MEMORY_TENANT_REPO._tenants.clear()
+    _IN_MEMORY_TENANT_REPO._slug_index.clear()
+    _IN_MEMORY_TENANT_REPO._users.clear()
+    _IN_MEMORY_TENANT_REPO._email_index.clear()
+    _IN_MEMORY_TENANT_REPO._memberships.clear()
     _AUDIT_LOGS.clear()
 
 
@@ -144,5 +183,6 @@ def other_tenant_token() -> str:
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(app)
+def client():
+    with TestClient(app) as test_client:
+        yield test_client

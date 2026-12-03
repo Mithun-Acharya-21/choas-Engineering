@@ -42,20 +42,25 @@ export class ApiClient {
     this.onUnauthorizedCallback = callback;
   }
 
-  private getHeaders(): HeadersInit {
+  private getHeaders(endpoint: string): HeadersInit {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     };
 
-    if (this.tokenProvider) {
+    const isPublicAuthRoute =
+      endpoint.startsWith('/auth/login') ||
+      endpoint.startsWith('/auth/register') ||
+      endpoint.startsWith('/auth/refresh');
+
+    if (!isPublicAuthRoute && this.tokenProvider) {
       const token = this.tokenProvider();
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
       }
     }
 
-    if (this.tenantProvider) {
+    if (!isPublicAuthRoute && this.tenantProvider) {
       const tenantId = this.tenantProvider();
       if (tenantId) {
         headers['X-Tenant-ID'] = tenantId;
@@ -67,7 +72,7 @@ export class ApiClient {
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const url = `${this.baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
-    const headers = { ...this.getHeaders(), ...(options.headers as Record<string, string>) };
+    const headers = { ...this.getHeaders(endpoint), ...(options.headers as Record<string, string>) };
 
     try {
       const res = await fetch(url, { ...options, headers });
